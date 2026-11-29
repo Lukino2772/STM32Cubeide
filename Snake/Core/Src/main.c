@@ -26,40 +26,10 @@
 ADC_HandleTypeDef hadc1;
 TIM_HandleTypeDef htim2;
 
-#define MATRIX_ROWS             8U
-#define MATRIX_COLS             8U
 #define JOY_LOW_THRESHOLD       1200U
 #define JOY_HIGH_THRESHOLD      2900U
 #define GAME_STEP_MS            230U
 #define BUTTON_DEBOUNCE_MS      35U
-
-typedef struct {
-    GPIO_TypeDef *port;
-    uint16_t pin;
-} MatrixPin;
-
-/* User-selected GPIO allocation. */
-static const MatrixPin rowPins[8] = {
-    {GPIOA, GPIO_PIN_7}, /* R1 */
-    {GPIOA, GPIO_PIN_6}, /* R2 */
-    {GPIOA, GPIO_PIN_5}, /* R3 */
-    {GPIOA, GPIO_PIN_4}, /* R4 */
-    {GPIOA, GPIO_PIN_3}, /* R5 */
-    {GPIOA, GPIO_PIN_2}, /* R6 */
-    {GPIOA, GPIO_PIN_1}, /* R7 */
-    {GPIOA, GPIO_PIN_0}  /* R8 */
-};
-
-static const MatrixPin colPins[8] = {
-    {GPIOB, GPIO_PIN_9},  /* C8 */
-    {GPIOB, GPIO_PIN_8},  /* C7 */
-    {GPIOB, GPIO_PIN_7},  /* C6 */
-    {GPIOB, GPIO_PIN_6},  /* C5 */
-    {GPIOB, GPIO_PIN_5},  /* C4 */
-    {GPIOB, GPIO_PIN_4},  /* C3 */
-    {GPIOB, GPIO_PIN_3},  /* C2 */
-    {GPIOA, GPIO_PIN_15}  /* C1 */
-};
 
 /* The reference driver owns the frame buffer and multiplexing state. */
 static pd_led8_t matrix;
@@ -413,7 +383,7 @@ static uint16_t ADC_ReadChannel(uint32_t channel)
     if (HAL_ADC_Start(&hadc1) != HAL_OK) return 2048U;
 
     uint16_t value = 2048U;
-    if (HAL_ADC_PollForConversion(&hadc1, 10U) == HAL_OK) {
+    if (HAL_ADC_PollForConversion(&hadc1, 1U) == HAL_OK) {
         value = (uint16_t)HAL_ADC_GetValue(&hadc1);
     }
     HAL_ADC_Stop(&hadc1);
