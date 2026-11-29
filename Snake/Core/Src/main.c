@@ -19,6 +19,7 @@
 /* USER CODE END Header */
 
 #include "main.h"
+#include "ledmatrix8x8.h"
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -60,9 +61,9 @@ static const MatrixPin colPins[8] = {
     {GPIOA, GPIO_PIN_15}  /* C1 */
 };
 
-/* Bit 7 is the leftmost pixel. Written by the game, scanned by TIM2 ISR. */
-static volatile uint8_t displayBuffer[8] = {0};
-static volatile uint8_t scanRow = 0;
+/* The reference driver owns the frame buffer and multiplexing state. */
+static pd_led8_t matrix;
+static pd_led8_frame_t matrixFrame;
 
 typedef enum {
     STATE_STARTUP = 0,
@@ -99,7 +100,11 @@ static void MX_TIM2_Init(void);
 static void Matrix_SetPixel(uint8_t x, uint8_t y, uint8_t on);
 static void Matrix_Clear(void);
 static void Matrix_Show(const uint8_t image[8]);
-static void Matrix_Diagnostic(void);
+static void Matrix_Init(void);
+static void Matrix_Service(void);
+static void Matrix_WaitMs(uint32_t durationMs);
+static void Matrix_Refresh(void);
+static uint8_t Matrix_ReverseBits(uint8_t value);
 static void Startup_Animation(void);
 static void Show_Menu(void);
 static void Start_Game(void);
@@ -122,16 +127,16 @@ int main(void)
     MX_ADC1_Init();
     MX_TIM2_Init();
 
-    Matrix_Clear();
-    if (HAL_TIM_Base_Start_IT(&htim2) != HAL_OK) {
-        Error_Handler();
-    }
+    Matrix_Init();
 
-    /* Start the game UI after the matrix scan timer is running. */
+    /* The display is serviced continuously, including during animations. */
     Startup_Animation();
     Show_Menu();
 
+    uint32_t lastJoystickPoll = HAL_GetTick();
     while (1) {
+        Matrix_Service();
+
         uint32_t now = HAL_GetTick();
         uint8_t pressed = Button_PressedEvent();
 
@@ -140,7 +145,10 @@ int main(void)
                 Start_Game();
             }
         } else if (gameState == STATE_PLAYING) {
-            Joystick_Update();
+            if ((now - lastJoystickPoll) >= 25U) {
+                lastJoystickPoll = now;
+                Joystick_Update();
+            }
             if ((now - lastGameStep) >= GAME_STEP_MS) {
                 lastGameStep = now;
                 Game_Update();
@@ -154,92 +162,114 @@ int main(void)
             }
         }
 
-        HAL_Delay(2);
+        /* No sleep here: the matrix driver needs frequent service calls. */
     }
 }
 
-/* ----------------------------- Display driver ----------------------------- */
+/* ----------------------------- Matrix adapter ------------------------------ */
 
-static void Matrix_AllRowsOff(void)
+/* Driver pixel bit 0 is the leftmost pixel.
+   The user's physical wiring is C8..C1 from left to right. */
+static void Matrix_WriteRows(void *context, uint8_t physicalLevels)
 {
-    for (uint8_t i = 0; i < MATRIX_ROWS; i++) {
-        HAL_GPIO_WritePin(rowPins[i].port, rowPins[i].pin, GPIO_PIN_RESET);
+    (void)context;
+    uint32_t setMask = 0U;
+
+    for (uint8_t i = 0U; i < 8U; i++) {
+        if ((physicalLevels & (uint8_t)(1U << i)) != 0U) {
+            setMask |= (uint32_t)(1U << (7U - i)); /* R1=PA7 ... R8=PA0 */
+        }
     }
+
+    const uint32_t usedMask = 0x00FFU;
+    GPIOA->BSRR = setMask | ((usedMask & ~setMask) << 16U);
 }
 
-static void Matrix_AllColumnsOff(void)
+static void Matrix_WriteColumns(void *context, uint8_t physicalLevels)
 {
-    /* Common-anode matrix: cathode HIGH means LED off. */
-    for (uint8_t i = 0; i < MATRIX_COLS; i++) {
-        HAL_GPIO_WritePin(colPins[i].port, colPins[i].pin, GPIO_PIN_SET);
+    (void)context;
+    uint32_t setB = 0U;
+    uint32_t setA = 0U;
+
+    for (uint8_t i = 0U; i < 8U; i++) {
+        const uint8_t high = (uint8_t)(physicalLevels & (uint8_t)(1U << i));
+        if (i < 7U) {
+            const uint32_t pin = (uint32_t)(1U << (9U - i)); /* C8=PB9 ... C2=PB3 */
+            if (high != 0U) setB |= pin;
+        } else if (high != 0U) {
+            setA |= GPIO_PIN_15; /* C1=PA15 */
+        }
     }
+
+    const uint32_t usedB = GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 |
+                           GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9;
+    GPIOB->BSRR = setB | ((usedB & ~setB) << 16U);
+    GPIOA->BSRR = setA | ((uint32_t)GPIO_PIN_15 & ~setA) << 16U;
+}
+
+static void Matrix_Init(void)
+{
+    const pd_led8_gpio_t config = {
+        NULL,
+        Matrix_WriteRows,
+        Matrix_WriteColumns,
+        true,       /* selected common-anode row is HIGH */
+        false,      /* selected cathode column is LOW */
+        1000U,      /* one row slot = 1 ms */
+        20U         /* break-before-make blanking interval */
+    };
+
+    if (HAL_TIM_Base_Start(&htim2) != HAL_OK) Error_Handler();
+    if (pd_led8_init(&matrix, &config) != PD_OK) Error_Handler();
+    if (pd_led8_brightness(&matrix, 255U) != PD_OK) Error_Handler();
+    if (pd_led8_start(&matrix, TIM2->CNT) != PD_OK) Error_Handler();
+}
+
+static void Matrix_Service(void)
+{
+    if (pd_led8_service(&matrix, TIM2->CNT) != PD_OK) Error_Handler();
+}
+
+static void Matrix_Refresh(void)
+{
+    if (pd_led8_present(&matrix, &matrixFrame) != PD_OK) Error_Handler();
 }
 
 static void Matrix_Clear(void)
 {
-    for (uint8_t y = 0; y < 8; y++) {
-        displayBuffer[y] = 0;
-    }
+    if (pd_led8_clear(&matrixFrame, false) != PD_OK) Error_Handler();
+    Matrix_Refresh();
 }
 
 static void Matrix_SetPixel(uint8_t x, uint8_t y, uint8_t on)
 {
-    if ((x >= 8U) || (y >= 8U)) return;
+    if (pd_led8_pixel(&matrixFrame, x, y, on != 0U) != PD_OK) return;
+}
 
-    uint8_t mask = (uint8_t)(1U << (7U - x));
-    if (on) displayBuffer[y] |= mask;
-    else    displayBuffer[y] &= (uint8_t)~mask;
+static uint8_t Matrix_ReverseBits(uint8_t value)
+{
+    uint8_t reversed = 0U;
+    for (uint8_t bit = 0U; bit < 8U; bit++) {
+        if ((value & (uint8_t)(1U << bit)) != 0U) {
+            reversed |= (uint8_t)(1U << (7U - bit));
+        }
+    }
+    return reversed;
 }
 
 static void Matrix_Show(const uint8_t image[8])
 {
-    for (uint8_t y = 0; y < 8; y++) {
-        displayBuffer[y] = image[y];
+    for (uint8_t y = 0U; y < 8U; y++) {
+        matrixFrame.row[y] = Matrix_ReverseBits(image[y]);
     }
+    Matrix_Refresh();
 }
 
-/* One row is refreshed on each TIM2 interrupt. At 1 kHz, full-frame rate=125 Hz. */
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+static void Matrix_WaitMs(uint32_t durationMs)
 {
-    if (htim->Instance != TIM2) return;
-
-    Matrix_AllRowsOff();
-    Matrix_AllColumnsOff();
-
-    uint8_t row = scanRow;
-    uint8_t pixels = displayBuffer[row];
-
-    for (uint8_t col = 0; col < 8; col++) {
-        if ((pixels & (uint8_t)(1U << (7U - col))) != 0U) {
-            /* Common-anode: pull selected cathode LOW to illuminate pixel. */
-            HAL_GPIO_WritePin(colPins[col].port, colPins[col].pin, GPIO_PIN_RESET);
-        }
-    }
-
-    /* Enable the selected common-anode row only after setting columns. */
-    HAL_GPIO_WritePin(rowPins[row].port, rowPins[row].pin, GPIO_PIN_SET);
-
-    scanRow++;
-    if (scanRow >= 8U) scanRow = 0U;
-}
-
-/* --------------------------- Matrix diagnostic ---------------------------- */
-/* Lights one pixel at a time in row-major order. This bypasses the joystick
-   and Snake logic so the physical row/column mapping can be observed. */
-static void Matrix_Diagnostic(void)
-{
-    /* Display all 64 LEDs continuously.
-       TIM2 keeps multiplexing the eight rows in the background. */
-    static const uint8_t allOn[8] = {
-        0xFF, 0xFF, 0xFF, 0xFF,
-        0xFF, 0xFF, 0xFF, 0xFF
-    };
-
-    Matrix_Show(allOn);
-
-    /* Diagnostic mode: stay here so the full-matrix pattern remains visible. */
-    while (1) {
-        HAL_Delay(100U);
+    const uint32_t start = HAL_GetTick();
+    while ((HAL_GetTick() - start) < durationMs) {
+        Matrix_Service();
     }
 }
 
@@ -257,11 +287,11 @@ static void Startup_Animation(void)
     for (uint8_t repeat = 0; repeat < 2; repeat++) {
         for (uint8_t f = 0; f < 4; f++) {
             Matrix_Show(circleFrames[f]);
-            HAL_Delay(180);
+            Matrix_WaitMs(180U);
         }
         for (int8_t f = 2; f >= 0; f--) {
             Matrix_Show(circleFrames[(uint8_t)f]);
-            HAL_Delay(180);
+            Matrix_WaitMs(180U);
         }
     }
 }
@@ -342,6 +372,7 @@ static void Game_Render(void)
     for (uint8_t i = 0; i < snakeLength; i++) {
         Matrix_SetPixel(snakeX[i], snakeY[i], 1);
     }
+    Matrix_Refresh();
 }
 
 static void Game_Over(void)
@@ -495,11 +526,11 @@ static void MX_TIM2_Init(void)
     TIM_MasterConfigTypeDef master = {0};
 
     htim2.Instance = TIM2;
-    /* HSI=16 MHz, APB1 prescaler=1 => TIM2 clock=16 MHz.
-       16 MHz / (15+1) / (999+1) = 1 kHz row-scan interrupt. */
+    /* HSI=16 MHz, APB1 prescaler=1 => TIM2 counter runs at 1 MHz.
+       The LED matrix library reads this free-running 32-bit counter. */
     htim2.Init.Prescaler = 15;
     htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
-    htim2.Init.Period = 999;
+    htim2.Init.Period = 0xFFFFFFFFU;
     htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
     htim2.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
     if (HAL_TIM_Base_Init(&htim2) != HAL_OK) Error_Handler();
