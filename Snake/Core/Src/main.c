@@ -161,7 +161,7 @@ static void Matrix_PinPairTest(void)
         GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9;
 
     uint8_t selected = 0U; /* selected=0 means physical pin 9 */
-    uint32_t lastMove = 0U;
+    uint8_t stickReady = 1U;
 
     /* Keep every unselected matrix column inactive. */
     HAL_GPIO_WritePin(GPIOA, allRows, GPIO_PIN_RESET);
@@ -170,17 +170,17 @@ static void Matrix_PinPairTest(void)
 
     while (1) {
         uint16_t x = ADC_ReadChannel(ADC_CHANNEL_8);
-        uint32_t now = HAL_GetTick();
-
-        /* One step per joystick movement; wait for the stick to recenter. */
-        if ((now - lastMove) >= 250U) {
+        /* One step per movement. Return the stick to centre before
+           selecting another pin, so holding it does not skip candidates. */
+        if ((x >= JOY_LOW_THRESHOLD) && (x <= JOY_HIGH_THRESHOLD)) {
+            stickReady = 1U;
+        } else if (stickReady != 0U) {
             if (x < JOY_LOW_THRESHOLD) {
                 selected = (uint8_t)((selected + 7U) & 7U);
-                lastMove = now;
-            } else if (x > JOY_HIGH_THRESHOLD) {
+            } else {
                 selected = (uint8_t)((selected + 1U) & 7U);
-                lastMove = now;
             }
+            stickReady = 0U;
         }
 
         /* Only pin 1 and the currently selected pin (9..16) are active. */
