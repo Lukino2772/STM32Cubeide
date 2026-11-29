@@ -87,6 +87,7 @@ static uint8_t Button_PressedEvent(void);
 static uint32_t Random_Next(void);
 static void Food_Spawn(void);
 static uint8_t Snake_Contains(uint8_t x, uint8_t y);
+static void Matrix_PinPairTest(void);
 
 int main(void)
 {
@@ -94,6 +95,11 @@ int main(void)
     SystemClock_Config();
 
     MX_GPIO_Init();
+
+    /* Temporary diagnostic: test physical matrix pin 1 (PA15) against
+       the eight existing row wires (PA7..PA0), one at a time. */
+    Matrix_PinPairTest();
+
     MX_ADC1_Init();
     MX_TIM2_Init();
 
@@ -133,6 +139,49 @@ int main(void)
         }
 
         /* No sleep here: the matrix driver needs frequent service calls. */
+    }
+}
+
+/* ------------------------- Physical pin pair test ------------------------- */
+
+/* Assumes physical matrix pin 1 is wired to PA15 and physical pins 9..16
+   are the eight existing row wires PA7..PA0. The test uses the existing
+   common-anode wiring: candidate row HIGH, pin 1 / PA15 LOW.
+   The 1k resistor must remain in series with the PA15 column wire. */
+static void Matrix_PinPairTest(void)
+{
+    static GPIO_TypeDef * const rowPorts[8] = {
+        GPIOA, GPIOA, GPIOA, GPIOA, GPIOA, GPIOA, GPIOA, GPIOA
+    };
+    static const uint16_t rowPins[8] = {
+        GPIO_PIN_7, GPIO_PIN_6, GPIO_PIN_5, GPIO_PIN_4,
+        GPIO_PIN_3, GPIO_PIN_2, GPIO_PIN_1, GPIO_PIN_0
+    };
+
+    const uint16_t allRows = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 |
+        GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7;
+    const uint16_t otherColumns = GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 |
+        GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9;
+
+    while (1) {
+        for (uint32_t i = 0U; i < 8U; i++) {
+            /* Idle: all rows LOW and all columns HIGH (LEDs off). */
+            HAL_GPIO_WritePin(GPIOA, allRows, GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_SET);
+            HAL_GPIO_WritePin(GPIOB, otherColumns, GPIO_PIN_SET);
+            HAL_Delay(150U);
+
+            /* Select only pin 1 (PA15) and one candidate row (PA7..PA0). */
+            HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(rowPorts[i], rowPins[i], GPIO_PIN_SET);
+            HAL_Delay(900U);
+
+            /* Turn this pair off before testing the next one. */
+            HAL_GPIO_WritePin(rowPorts[i], rowPins[i], GPIO_PIN_RESET);
+            HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_SET);
+            HAL_Delay(400U);
+        }
+        HAL_Delay(1200U);
     }
 }
 
