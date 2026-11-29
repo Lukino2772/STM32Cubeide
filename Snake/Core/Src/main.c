@@ -95,12 +95,11 @@ int main(void)
     SystemClock_Config();
 
     MX_GPIO_Init();
+    MX_ADC1_Init();
 
-    /* Temporary diagnostic: test physical matrix pin 1 (PA15) against
-       the eight existing row wires (PA7..PA0), one at a time. */
+    /* Temporary joystick-controlled diagnostic for matrix pins 9..16. */
     Matrix_PinPairTest();
 
-    MX_ADC1_Init();
     MX_TIM2_Init();
 
     Matrix_Init();
@@ -144,15 +143,13 @@ int main(void)
 
 /* ------------------------- Physical pin pair test ------------------------- */
 
-/* Assumes physical matrix pin 1 is wired to PA15 and physical pins 9..16
-   are the eight existing row wires PA7..PA0. The test uses the existing
-   common-anode wiring: candidate row HIGH, pin 1 / PA15 LOW.
-   The 1k resistor must remain in series with the PA15 column wire. */
+/* Joystick-controlled pair test.
+   Physical pin 1 is assumed to be PA15. Move the joystick LEFT/RIGHT
+   to select physical pins 9..16, mapped in order to PA7..PA0.
+   The selected pair stays energized so the user can identify its LED.
+   Keep the 1k resistor in series with PA15. */
 static void Matrix_PinPairTest(void)
 {
-    static GPIO_TypeDef * const rowPorts[8] = {
-        GPIOA, GPIOA, GPIOA, GPIOA, GPIOA, GPIOA, GPIOA, GPIOA
-    };
     static const uint16_t rowPins[8] = {
         GPIO_PIN_7, GPIO_PIN_6, GPIO_PIN_5, GPIO_PIN_4,
         GPIO_PIN_3, GPIO_PIN_2, GPIO_PIN_1, GPIO_PIN_0
@@ -163,25 +160,35 @@ static void Matrix_PinPairTest(void)
     const uint16_t otherColumns = GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 |
         GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9;
 
+    uint8_t selected = 0U; /* selected=0 means physical pin 9 */
+    uint32_t lastMove = 0U;
+
+    /* Keep every unselected matrix column inactive. */
+    HAL_GPIO_WritePin(GPIOA, allRows, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GPIOB, otherColumns, GPIO_PIN_SET);
+
     while (1) {
-        for (uint32_t i = 0U; i < 8U; i++) {
-            /* Idle: all rows LOW and all columns HIGH (LEDs off). */
-            HAL_GPIO_WritePin(GPIOA, allRows, GPIO_PIN_RESET);
-            HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_SET);
-            HAL_GPIO_WritePin(GPIOB, otherColumns, GPIO_PIN_SET);
-            HAL_Delay(150U);
+        uint16_t x = ADC_ReadChannel(ADC_CHANNEL_8);
+        uint32_t now = HAL_GetTick();
 
-            /* Select only pin 1 (PA15) and one candidate row (PA7..PA0). */
-            HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_RESET);
-            HAL_GPIO_WritePin(rowPorts[i], rowPins[i], GPIO_PIN_SET);
-            HAL_Delay(900U);
-
-            /* Turn this pair off before testing the next one. */
-            HAL_GPIO_WritePin(rowPorts[i], rowPins[i], GPIO_PIN_RESET);
-            HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_SET);
-            HAL_Delay(400U);
+        /* One step per joystick movement; wait for the stick to recenter. */
+        if ((now - lastMove) >= 250U) {
+            if (x < JOY_LOW_THRESHOLD) {
+                selected = (uint8_t)((selected + 7U) & 7U);
+                lastMove = now;
+            } else if (x > JOY_HIGH_THRESHOLD) {
+                selected = (uint8_t)((selected + 1U) & 7U);
+                lastMove = now;
+            }
         }
-        HAL_Delay(1200U);
+
+        /* Only pin 1 and the currently selected pin (9..16) are active. */
+        HAL_GPIO_WritePin(GPIOA, allRows, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOA, rowPins[selected], GPIO_PIN_SET);
+
+        HAL_Delay(20U);
     }
 }
 
