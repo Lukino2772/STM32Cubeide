@@ -157,16 +157,16 @@ static void Matrix_PinPairTest(void)
 
     const uint16_t allRows = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 |
         GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7;
-    const uint16_t otherColumns = GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_6 |
+    const uint16_t otherColumns = GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 |
         GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9;
 
     uint8_t selected = 0U; /* selected=0 means physical pin 9 */
     uint8_t stickReady = 1U;
 
-    /* Physical matrix pin 4 is fixed LOW on PB5; all other columns stay HIGH. */
+    /* Physical matrix pin 5 is fixed LOW on PB6; all other columns stay HIGH. */
     HAL_GPIO_WritePin(GPIOA, allRows, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(GPIOB, otherColumns, GPIO_PIN_SET);
 
     while (1) {
@@ -184,10 +184,10 @@ static void Matrix_PinPairTest(void)
             stickReady = 0U;
         }
 
-        /* Only physical pin 4 (PB5) and selected pin 9..16 are active. */
+        /* Only physical pin 5 (PB6) and selected pin 9..16 are active. */
         HAL_GPIO_WritePin(GPIOA, allRows, GPIO_PIN_RESET);
         HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_RESET);
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_6, GPIO_PIN_RESET);
         HAL_GPIO_WritePin(GPIOA, rowPins[selected], GPIO_PIN_SET);
 
         HAL_Delay(20U);
