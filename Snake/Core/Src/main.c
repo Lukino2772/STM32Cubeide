@@ -87,7 +87,7 @@ static uint8_t Button_PressedEvent(void);
 static uint32_t Random_Next(void);
 static void Food_Spawn(void);
 static uint8_t Snake_Contains(uint8_t x, uint8_t y);
-static void Matrix_PinPairTest(void);
+static void Matrix_Snake_TestAnimation(void);
 
 int main(void)
 {
@@ -97,16 +97,12 @@ int main(void)
     MX_GPIO_Init();
     MX_ADC1_Init();
 
-    /* Temporary joystick-controlled diagnostic for matrix pins 9..16. */
-    Matrix_PinPairTest();
-
+    /* Run the pin-mapped snake LED test animation. */
     MX_TIM2_Init();
-
     Matrix_Init();
-
-    /* The display is serviced continuously, including during animations. */
     Startup_Animation();
-    Show_Menu();
+    Matrix_Snake_TestAnimation();
+    while (1) { Matrix_Service(); }
 
     uint32_t lastJoystickPoll = HAL_GetTick();
     while (1) {
@@ -141,59 +137,6 @@ int main(void)
     }
 }
 
-/* ------------------------- Physical pin pair test ------------------------- */
-
-/* Joystick-controlled pair test.
-   Physical matrix pin 2 is connected to PB3. Move the joystick LEFT/RIGHT
-   to select physical pins 9..16, mapped in order to PA7..PA0.
-   The selected pair stays energized so the user can identify its LED.
-   Keep the 1k resistor in series with PB3. */
-static void Matrix_PinPairTest(void)
-{
-    static const uint16_t rowPins[8] = {
-        GPIO_PIN_7, GPIO_PIN_6, GPIO_PIN_5, GPIO_PIN_4,
-        GPIO_PIN_3, GPIO_PIN_2, GPIO_PIN_1, GPIO_PIN_0
-    };
-
-    const uint16_t allRows = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2 |
-        GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_6 | GPIO_PIN_7;
-    const uint16_t otherColumns = GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 |
-        GPIO_PIN_6 | GPIO_PIN_8 | GPIO_PIN_9;
-
-    uint8_t selected = 0U; /* selected=0 means physical pin 9 */
-    uint8_t stickReady = 1U;
-
-    /* Physical matrix pin 6 is fixed LOW on PB7; all other columns stay HIGH. */
-    HAL_GPIO_WritePin(GPIOA, allRows, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_RESET);
-    HAL_GPIO_WritePin(GPIOB, otherColumns, GPIO_PIN_SET);
-
-    while (1) {
-        uint16_t x = ADC_ReadChannel(ADC_CHANNEL_8);
-        /* One step per movement. Return the stick to centre before
-           selecting another pin, so holding it does not skip candidates. */
-        if ((x >= JOY_LOW_THRESHOLD) && (x <= JOY_HIGH_THRESHOLD)) {
-            stickReady = 1U;
-        } else if (stickReady != 0U) {
-            if (x < JOY_LOW_THRESHOLD) {
-                selected = (uint8_t)((selected + 7U) & 7U);
-            } else {
-                selected = (uint8_t)((selected + 1U) & 7U);
-            }
-            stickReady = 0U;
-        }
-
-        /* Only physical pin 6 (PB7) and selected pin 9..16 are active. */
-        HAL_GPIO_WritePin(GPIOA, allRows, GPIO_PIN_RESET);
-        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_15, GPIO_PIN_RESET);
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_7, GPIO_PIN_RESET);
-        HAL_GPIO_WritePin(GPIOA, rowPins[selected], GPIO_PIN_SET);
-
-        HAL_Delay(20U);
-    }
-}
-
 /* ----------------------------- Matrix adapter ------------------------------ */
 
 /* Driver pixel bit 0 is the leftmost pixel.
@@ -201,38 +144,47 @@ static void Matrix_PinPairTest(void)
 static void Matrix_WriteRows(void *context, uint8_t physicalLevels)
 {
     (void)context;
-    uint32_t setMask = 0U;
+    /* Datasheet rows: R1=pin9, R2=14, R3=8, R4=12,
+       R5=1, R6=7, R7=2, R8=5.
+       Pins 7 and 8 are not connected, so R3 and R6 remain disabled. */
+    const uint16_t rowsA = GPIO_PIN_7 | GPIO_PIN_2 | GPIO_PIN_4 | GPIO_PIN_15;
+    const uint16_t rowsB = GPIO_PIN_3 | GPIO_PIN_6;
+    uint16_t setA = 0U;
+    uint16_t setB = 0U;
 
-    for (uint8_t i = 0U; i < 8U; i++) {
-        if ((physicalLevels & (uint8_t)(1U << i)) != 0U) {
-            setMask |= (uint32_t)(1U << (7U - i)); /* R1=PA7 ... R8=PA0 */
-        }
-    }
+    if ((physicalLevels & (1U << 0)) != 0U) setA |= GPIO_PIN_7;  /* R1 */
+    if ((physicalLevels & (1U << 1)) != 0U) setA |= GPIO_PIN_2;  /* R2 */
+    if ((physicalLevels & (1U << 3)) != 0U) setA |= GPIO_PIN_4;  /* R4 */
+    if ((physicalLevels & (1U << 4)) != 0U) setA |= GPIO_PIN_15; /* R5 */
+    if ((physicalLevels & (1U << 6)) != 0U) setB |= GPIO_PIN_3;  /* R7 */
+    if ((physicalLevels & (1U << 7)) != 0U) setB |= GPIO_PIN_6;  /* R8 */
 
-    const uint32_t usedMask = 0x00FFU;
-    GPIOA->BSRR = setMask | ((usedMask & ~setMask) << 16U);
+    GPIOA->BSRR = setA | ((uint32_t)(rowsA & ~setA) << 16U);
+    GPIOB->BSRR = setB | ((uint32_t)(rowsB & ~setB) << 16U);
 }
 
 static void Matrix_WriteColumns(void *context, uint8_t physicalLevels)
 {
     (void)context;
-    uint32_t setB = 0U;
-    uint32_t setA = 0U;
+    /* Datasheet columns, left-to-right: C1=pin13, C2=3, C3=4,
+       C4=10, C5=6, C6=11, C7=15, C8=16. */
+    const uint16_t colsA = GPIO_PIN_3 | GPIO_PIN_6 | GPIO_PIN_5 |
+                           GPIO_PIN_1 | GPIO_PIN_0;
+    const uint16_t colsB = GPIO_PIN_4 | GPIO_PIN_5 | GPIO_PIN_7;
+    uint16_t setA = 0U;
+    uint16_t setB = 0U;
 
-    for (uint8_t i = 0U; i < 8U; i++) {
-        const uint8_t high = (uint8_t)(physicalLevels & (uint8_t)(1U << i));
-        if (i < 7U) {
-            const uint32_t pin = (uint32_t)(1U << (9U - i)); /* C8=PB9 ... C2=PB3 */
-            if (high != 0U) setB |= pin;
-        } else if (high != 0U) {
-            setA |= GPIO_PIN_15; /* C1=PA15 */
-        }
-    }
+    if ((physicalLevels & (1U << 0)) != 0U) setA |= GPIO_PIN_3; /* C1 */
+    if ((physicalLevels & (1U << 1)) != 0U) setB |= GPIO_PIN_4; /* C2 */
+    if ((physicalLevels & (1U << 2)) != 0U) setB |= GPIO_PIN_5; /* C3 */
+    if ((physicalLevels & (1U << 3)) != 0U) setA |= GPIO_PIN_6; /* C4 */
+    if ((physicalLevels & (1U << 4)) != 0U) setB |= GPIO_PIN_7; /* C5 */
+    if ((physicalLevels & (1U << 5)) != 0U) setA |= GPIO_PIN_5; /* C6 */
+    if ((physicalLevels & (1U << 6)) != 0U) setA |= GPIO_PIN_1; /* C7 */
+    if ((physicalLevels & (1U << 7)) != 0U) setA |= GPIO_PIN_0; /* C8 */
 
-    const uint32_t usedB = GPIO_PIN_3 | GPIO_PIN_4 | GPIO_PIN_5 |
-                           GPIO_PIN_6 | GPIO_PIN_7 | GPIO_PIN_8 | GPIO_PIN_9;
-    GPIOB->BSRR = setB | ((usedB & ~setB) << 16U);
-    GPIOA->BSRR = setA | ((uint32_t)GPIO_PIN_15 & ~setA) << 16U;
+    GPIOA->BSRR = setA | ((uint32_t)(colsA & ~setA) << 16U);
+    GPIOB->BSRR = setB | ((uint32_t)(colsB & ~setB) << 16U);
 }
 
 static void Matrix_Init(void)
@@ -298,6 +250,27 @@ static void Matrix_WaitMs(uint32_t durationMs)
     const uint32_t start = HAL_GetTick();
     while ((HAL_GetTick() - start) < durationMs) {
         Matrix_Service();
+    }
+}
+
+/* Snake-style LED test: starts at bottom-left and fills each connected
+   row in alternating directions. R3 and R6 are skipped because physical
+   matrix pins 8 and 7 are not currently wired. */
+static void Matrix_Snake_TestAnimation(void)
+{
+    static const uint8_t rowOrder[6] = {7U, 6U, 4U, 3U, 1U, 0U};
+    for (;;) {
+        Matrix_Clear();
+        for (uint8_t r = 0U; r < 6U; r++) {
+            const uint8_t y = rowOrder[r];
+            for (uint8_t step = 0U; step < 8U; step++) {
+                const uint8_t x = (r & 1U) ? (uint8_t)(7U - step) : step;
+                Matrix_SetPixel(x, y, 1U);
+                Matrix_Refresh();
+                Matrix_WaitMs(120U);
+            }
+        }
+        Matrix_WaitMs(500U);
     }
 }
 
